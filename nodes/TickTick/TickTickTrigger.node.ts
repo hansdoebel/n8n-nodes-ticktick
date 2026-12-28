@@ -14,6 +14,7 @@ import {
 	tickTickApiRequestV2,
 } from "./helpers/apiRequest";
 import { ENDPOINTS } from "./helpers/constants";
+import { withRetry } from "./helpers/retry";
 import { testTickTickSessionApi } from "./helpers/credentialTest";
 import {
 	getProjects,
@@ -24,7 +25,11 @@ import type { Task, TaskAssignee } from "./helpers/types";
 
 interface PollStaticData extends IDataObject {
 	lastCreatedTime?: string;
+	/** IDs of the emitted tasks whose createdTime equals lastCreatedTime. */
+	idsAtLastCreatedTime?: string[];
 }
+
+const INBOX_PROJECT_ID = "inbox";
 
 interface ProjectListItem {
 	id: string;
@@ -72,35 +77,40 @@ async function fetchTasksV1(
 ): Promise<Task[]> {
 	let projectsToScan = projectIds;
 	if (projectsToScan.length === 0) {
-		const projects = (await tickTickApiRequest.call(
-			context,
-			"GET",
-			ENDPOINTS.OPEN_V1_PROJECT,
+		const projects = (await withRetry(() =>
+			tickTickApiRequest.call(context, "GET", ENDPOINTS.OPEN_V1_PROJECT)
 		)) as ProjectListItem[];
-		projectsToScan = (projects ?? [])
-			.filter((p) => p && p.id && !p.closed)
-			.map((p) => p.id);
+		// The project list of the Open API does not contain the Inbox.
+		projectsToScan = [
+			INBOX_PROJECT_ID,
+			...(projects ?? [])
+				.filter((p) => p && p.id && !p.closed)
+				.map((p) => p.id),
+		];
 	}
 
 	const tasks: Task[] = [];
+	const seen = new Set<string>();
 	for (const pid of projectsToScan) {
-		const data = (await tickTickApiRequest.call(
-			context,
-			"GET",
-			ENDPOINTS.OPEN_V1_PROJECT_DATA(pid),
+		const data = (await withRetry(() =>
+			tickTickApiRequest.call(
+				context,
+				"GET",
+				ENDPOINTS.OPEN_V1_PROJECT_DATA(pid),
+			)
 		)) as ProjectDataResponse;
-		if (Array.isArray(data?.tasks)) {
-			tasks.push(...data.tasks);
+		for (const task of Array.isArray(data?.tasks) ? data.tasks : []) {
+			if (task?.id && seen.has(task.id)) continue;
+			if (task?.id) seen.add(task.id);
+			tasks.push(task);
 		}
 	}
 	return tasks;
 }
 
 async function fetchTasksV2(context: IPollFunctions): Promise<Task[]> {
-	const response = (await tickTickApiRequestV2.call(
-		context,
-		"GET",
-		ENDPOINTS.SYNC,
+	const response = (await withRetry(() =>
+		tickTickApiRequestV2.call(context, "GET", ENDPOINTS.SYNC)
 	)) as { syncTaskBean?: { update?: Task[]; add?: Task[] } };
 
 	const bean = response?.syncTaskBean;
@@ -355,20 +365,43 @@ export class TickTickTrigger implements INodeType {
 		const staticData = this.getWorkflowStaticData("node") as PollStaticData;
 		const lastCreatedTime = staticData.lastCreatedTime;
 
+		const remember = (seenTasks: Task[]) => {
+			const last = seenTasks[seenTasks.length - 1].createdTime as string;
+			const previous = last === staticData.lastCreatedTime
+				? staticData.idsAtLastCreatedTime ?? []
+				: [];
+			staticData.lastCreatedTime = last;
+			staticData.idsAtLastCreatedTime = [
+				...new Set([
+					...previous,
+					...seenTasks.filter((t) => t.createdTime === last).map((t) => t.id),
+				]),
+			];
+		};
+
 		if (!lastCreatedTime) {
-			if (tasks.length > 0) {
-				staticData.lastCreatedTime = tasks[tasks.length - 1].createdTime as string;
-			}
+			if (tasks.length > 0) remember(tasks);
 			return null;
 		}
 
+		// createdTime has a resolution of one second. A task created in the same
+		// second as the last emitted task is new when its ID was not emitted yet.
+		// State from older versions has no ID list: then all tasks of that second
+		// count as emitted.
+		const knownIds = staticData.idsAtLastCreatedTime;
 		const emitted = tasks
-			.filter((t) => (t.createdTime as string) > lastCreatedTime)
+			.filter((t) => {
+				const created = t.createdTime as string;
+				return created > lastCreatedTime ||
+					(created === lastCreatedTime &&
+						knownIds !== undefined &&
+						!knownIds.includes(t.id));
+			})
 			.slice(0, MAX_EMITTED_PER_POLL);
 
 		if (emitted.length === 0) return null;
 
-		staticData.lastCreatedTime = emitted[emitted.length - 1].createdTime as string;
+		remember(emitted);
 		return [this.helpers.returnJsonArray(emitted)];
 	}
 }

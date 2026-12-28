@@ -2,6 +2,12 @@ import { beforeEach, describe, expect, mock, test } from "bun:test";
 import type { INode, INodeExecutionData } from "n8n-workflow";
 import { TickTickTrigger } from "../../nodes/TickTick/TickTickTrigger.node";
 import { ENDPOINTS } from "../../nodes/TickTick/helpers/constants";
+import {
+	isTransientError,
+	retryDefaults,
+} from "../../nodes/TickTick/helpers/retry";
+
+retryDefaults.baseDelayMs = 0;
 
 interface ApiCall {
 	method: string;
@@ -441,5 +447,138 @@ describe("TickTickTrigger.poll", () => {
 
 	beforeEach(() => {
 		// Each test creates its own context, so nothing global to reset.
+	});
+});
+
+describe("TickTickTrigger.poll stability", () => {
+	const openTask = (id: string, createdTime: string, projectId = "p1") => ({
+		id,
+		projectId,
+		createdTime,
+	});
+
+	function failingContext(
+		failures: number[],
+		responses: Record<string, unknown>,
+		staticData: Record<string, unknown> = {},
+	) {
+		const ctx = createPollContext({
+			parameters: { event: "taskCreated", options: {} },
+			staticData,
+		});
+		const queue = [...failures];
+		ctx.helpers.httpRequestWithAuthentication = mock(
+			async (_cred: string, req: { method: string; url: string }) => {
+				const endpoint = req.url.replace(/^https:\/\/api\.ticktick\.com/, "");
+				ctx._calls.push({ method: req.method, endpoint });
+				const status = queue.shift();
+				if (status) {
+					throw Object.assign(new Error("API Error"), { statusCode: status });
+				}
+				return responses[endpoint] ?? {};
+			},
+		);
+		return ctx;
+	}
+
+	test("retries a TickTick 500 and then succeeds", async () => {
+		const staticData = { lastCreatedTime: "2026-04-20T10:00:00.000+0000" };
+		const ctx = failingContext([500, 503], {
+			[ENDPOINTS.OPEN_V1_PROJECT]: [],
+			[ENDPOINTS.OPEN_V1_PROJECT_DATA("inbox")]: {
+				tasks: [openTask("t1", "2026-04-21T10:00:00.000+0000", "inbox1")],
+			},
+		}, staticData);
+
+		const result = await trigger.poll.call(ctx as never);
+
+		expect(result?.[0].map((i) => i.json.id)).toEqual(["t1"]);
+		expect(ctx._calls.filter((c) => c.endpoint === ENDPOINTS.OPEN_V1_PROJECT))
+			.toHaveLength(3);
+	});
+
+	test("gives up after the retries and throws", async () => {
+		const ctx = failingContext([500, 500, 500], {});
+		await expect(trigger.poll.call(ctx as never)).rejects.toThrow();
+		expect(ctx._calls).toHaveLength(3);
+	});
+
+	test("does not retry a 401", async () => {
+		const ctx = failingContext([401], {});
+		await expect(trigger.poll.call(ctx as never)).rejects.toThrow();
+		expect(ctx._calls).toHaveLength(1);
+	});
+
+	test("scans the Inbox when no project is selected", async () => {
+		const ctx = failingContext([], {
+			[ENDPOINTS.OPEN_V1_PROJECT]: [{ id: "p1" }],
+		});
+		await trigger.poll.call(ctx as never);
+		expect(ctx._calls.map((c) => c.endpoint)).toEqual([
+			ENDPOINTS.OPEN_V1_PROJECT,
+			ENDPOINTS.OPEN_V1_PROJECT_DATA("inbox"),
+			ENDPOINTS.OPEN_V1_PROJECT_DATA("p1"),
+		]);
+	});
+
+	test("does not emit the last second again when old state has no ID list", async () => {
+		const second = "2026-04-21T10:00:00.000+0000";
+		const ctx = failingContext([], {
+			[ENDPOINTS.OPEN_V1_PROJECT]: [],
+			[ENDPOINTS.OPEN_V1_PROJECT_DATA("inbox")]: {
+				tasks: [
+					openTask("old", second, "inbox1"),
+					openTask("new", "2026-04-21T10:00:01.000+0000", "inbox1"),
+				],
+			},
+		}, { lastCreatedTime: second });
+
+		const result = await trigger.poll.call(ctx as never);
+
+		expect(result?.[0].map((i) => i.json.id)).toEqual(["new"]);
+	});
+
+	test("emits a task created in the same second as the last emitted task", async () => {
+		const second = "2026-04-21T10:00:00.000+0000";
+		const staticData: Record<string, unknown> = {
+			lastCreatedTime: "2026-04-20T10:00:00.000+0000",
+		};
+		const responses: Record<string, unknown> = {
+			[ENDPOINTS.OPEN_V1_PROJECT]: [{ id: "p1" }],
+			[ENDPOINTS.OPEN_V1_PROJECT_DATA("p1")]: { tasks: [openTask("a", second)] },
+		};
+
+		const first = await trigger.poll.call(
+			failingContext([], responses, staticData) as never,
+		);
+		expect(first?.[0].map((i) => i.json.id)).toEqual(["a"]);
+
+		responses[ENDPOINTS.OPEN_V1_PROJECT_DATA("p1")] = {
+			tasks: [openTask("a", second), openTask("b", second)],
+		};
+		const next = await trigger.poll.call(
+			failingContext([], responses, staticData) as never,
+		);
+		expect(next?.[0].map((i) => i.json.id)).toEqual(["b"]);
+		expect(staticData.idsAtLastCreatedTime).toEqual(["a", "b"]);
+
+		const again = await trigger.poll.call(
+			failingContext([], responses, staticData) as never,
+		);
+		expect(again).toBeNull();
+	});
+});
+
+describe("isTransientError", () => {
+	test.each([
+		[{ httpCode: "500" }, true],
+		[{ statusCode: 429 }, true],
+		[{ cause: { response: { status: 502 } } }, true],
+		[{ code: "ECONNRESET" }, true],
+		[{ httpCode: "401" }, false],
+		[{ statusCode: 404 }, false],
+		[new Error("plain"), false],
+	])("%p -> %p", (error, expected) => {
+		expect(isTransientError(error)).toBe(expected);
 	});
 });
