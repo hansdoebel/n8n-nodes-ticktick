@@ -65,3 +65,7 @@ A: The node keeps a failed sign-on for 10 minutes when TickTick rejects the cred
 **Q: Can an AI agent use the TickTick Trigger as a tool?**
 
 A: No. The trigger polls for new tasks and is not offered as an AI tool. The TickTick action node can still be used as a tool.
+
+**Q: Why did the TickTick Trigger miss an Inbox task?**
+
+A: With Access Token or OAuth2 and no project filter, the trigger reads `/open/v1/project/inbox/data` as well as the listed projects. The Open API project list does not include the Inbox. A poll also retries HTTP 429, 5xx, and network errors twice before it fails.

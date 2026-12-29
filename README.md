@@ -9,7 +9,7 @@
 	<img alt="GitHub License" src="https://img.shields.io/github/license/hansdoebel/n8n-nodes-ticktick">
 	<img alt="NPM Downloads" src="https://img.shields.io/npm/dm/n8n-nodes-ticktick">
 	<img alt="NPM Last Update" src="https://img.shields.io/npm/last-update/n8n-nodes-ticktick">
-	<img alt="Static Badge" src="https://img.shields.io/badge/n8n-2.47.7-EA4B71?logo=n8n">
+	<img alt="Static Badge" src="https://img.shields.io/badge/n8n-2.50.20-EA4B71?logo=n8n">
 </p>
 
 <div align="center">
@@ -61,6 +61,8 @@ TickTick often answers `username_password_not_match` and puts the account email 
 **TickTick Trigger**
 
 The trigger polls for newly created tasks. It is not offered as an AI tool. The TickTick action node still is.
+
+A poll retries HTTP 429, 5xx, and network errors twice with a short backoff. Other errors, such as 401, fail at once. With an Access Token or OAuth2 credential and no project filter, the trigger also reads Inbox tasks, because the Open API project list does not include the Inbox. A task created in the same second as the last emitted task is kept by task ID. Workflows saved by an older version keep the previous comparison, so those tasks are not emitted again after the update.
 
 ## Resources
 
@@ -185,6 +187,12 @@ Use Bun 1.4 or newer. The lockfile is version 2.
 
 ## Version history
 
+### 2.3.1
+
+- The TickTick Trigger retries HTTP 429, 5xx, and network errors twice with backoff ([#36](https://github.com/hansdoebel/n8n-nodes-ticktick/pull/36) by [@BerniWittmann](https://github.com/BerniWittmann)).
+- With Access Token or OAuth2 and no project filter, the trigger also polls the Inbox.
+- A task created in the same second as the last emitted task is no longer dropped. Older workflow state keeps the previous comparison.
+
 ### 2.3.0
 
 - V2 session sign-on no longer puts the account email or the password in errors or in the credential test result. TickTick's error code and the HTTP status are kept. `username_password_not_match` often sends the email back as `errorMessage`; that value is removed.
@@ -204,7 +212,7 @@ Use Bun 1.4 or newer. The lockfile is version 2.
 Contributions are welcome! Please open an [issue](https://github.com/hansdoebel/n8n-nodes-ticktick/issues) or [pull request](https://github.com/hansdoebel/n8n-nodes-ticktick/pulls).
 
 <p align="left">
-    <a href="https://github.com/mrozekadam"><img src="https://avatars.githubusercontent.com/u/56890953?v=4&s=48" width="48" height="48" alt="mrozekadam" title="mrozekadam"/></a><a href="https://github.com/kazhuravlev"><img src="https://avatars.githubusercontent.com/u/7666955?v=4&s=48" width="48" height="48" alt="kazhuravlev" title="kazhuravlev"/></a><a href="https://github.com/eps90"><img src="https://avatars.githubusercontent.com/u/1702899?v=4&s=48" width="48" height="48" alt="eps90" title="eps90"/></a>
+    <a href="https://github.com/mrozekadam"><img src="https://avatars.githubusercontent.com/u/56890953?v=4&s=48" width="48" height="48" alt="mrozekadam" title="mrozekadam"/></a><a href="https://github.com/kazhuravlev"><img src="https://avatars.githubusercontent.com/u/7666955?v=4&s=48" width="48" height="48" alt="kazhuravlev" title="kazhuravlev"/></a><a href="https://github.com/eps90"><img src="https://avatars.githubusercontent.com/u/1702899?v=4&s=48" width="48" height="48" alt="eps90" title="eps90"/></a><a href="https://github.com/BerniWittmann"><img src="https://avatars.githubusercontent.com/u/17594215?v=4&s=48" width="48" height="48" alt="BerniWittmann" title="BerniWittmann"/></a>
 </p>
 
 ## License
