@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.3.1
+
+TickTick Trigger fixes from [#36](https://github.com/hansdoebel/n8n-nodes-ticktick/pull/36) by [@BerniWittmann](https://github.com/BerniWittmann). Node parameters and output are unchanged.
+
+- A poll retries when TickTick answers with HTTP 429, a 5xx error, or a network failure such as a reset or timeout. It waits briefly and tries twice more. Other errors, such as 401, still fail at once.
+- With an Access Token or OAuth2 credential and no project filter, the trigger also reads Inbox tasks. The Open API project list does not include the Inbox, so those tasks were missed before. Tasks are deduplicated by ID.
+- A task created in the same second as the last emitted task is no longer dropped. The trigger stores the IDs of tasks already emitted at that second. Workflows saved by an older version keep the previous comparison, so those tasks are not emitted again after the update.
+
 ## 2.3.0
 
 Security and privacy fixes since 2.2.3, plus the publish-workflow dependency bumps that landed with them. Node operations, parameters, and credential fields are unchanged.
